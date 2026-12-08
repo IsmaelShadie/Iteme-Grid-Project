@@ -1,0 +1,470 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+enum TenantStatus {
+  TRIAL
+  ACTIVE
+  PAST_DUE
+  SUSPENDED
+  CLOSED
+}
+
+enum UserRole {
+  SUPER_ADMIN
+  TENANT_ADMIN
+  SITE_MANAGER
+  FLEET_MANAGER
+}
+
+enum ChargerStatus {
+  UNKNOWN
+  AVAILABLE
+  PREPARING
+  CHARGING
+  SUSPENDED_EVSE
+  SUSPENDED_EV
+  FINISHING
+  RESERVED
+  UNAVAILABLE
+  FAULTED
+  OFFLINE
+}
+
+enum ConnectorType {
+  CCS2
+  GB_T
+  TYPE2
+  CHADEMO
+  NACS
+  OTHER
+}
+
+enum SessionStatus {
+  AUTHORIZED
+  PENDING
+  STARTING
+  ACTIVE
+  STOPPING
+  COMPLETED
+  FAILED
+  REFUNDED
+}
+
+enum PaymentProvider {
+  MTN_MOMO
+  AIRTEL_MONEY
+  MOCK
+}
+
+enum PaymentStatus {
+  PENDING
+  AUTHORIZED
+  CAPTURED
+  FAILED
+  REFUND_PENDING
+  PARTIALLY_REFUNDED
+  REFUNDED
+}
+
+enum IntentStatus {
+  CREATED
+  PAYMENT_PENDING
+  PAID
+  START_REQUESTED
+  CHARGING
+  COMPLETED
+  EXPIRED
+  FAILED
+  REFUND_PENDING
+  REFUNDED
+}
+
+enum IncidentStatus {
+  OPEN
+  ACKNOWLEDGED
+  REPORTED_TO_RURA
+  RESOLVED
+}
+
+enum FleetWalletTxnType {
+  TOP_UP
+  CHARGE_DEBIT
+  REFUND
+  ADJUSTMENT
+}
+
+enum SplitLeg {
+  ELECTRICITY_REIMBURSEMENT
+  SITE_HOST_SHARE
+  PLATFORM_FEE
+  OPERATOR_NET
+}
+
+model Tenant {
+  id                        String               @id @default(cuid())
+  name                      String
+  slug                      String               @unique
+  status                    TenantStatus         @default(TRIAL)
+  countryCode               String               @default("RW")
+  currency                  String               @default("RWF")
+  tin                       String?
+  momoProvider              PaymentProvider?
+  momoSettlementAccount     String?
+  momoCredentialsCiphertext String? // encrypted at application layer; never store raw provider secrets
+  monthlySubscriptionRwf    Int                  @default(0)
+  platformCommissionBps     Int                  @default(0) // 100 bps = 1%
+  vatRateBps                Int                  @default(0) // configure against current RRA tax treatment
+  createdAt                 DateTime             @default(now())
+  updatedAt                 DateTime             @updatedAt
+  users                     User[]
+  sites                     Site[]
+  chargers                  Charger[]
+  connectors                Connector[]
+  sessions                  Session[]
+  paymentIntents            ChargingIntent[]
+  payments                  Payment[]
+  receipts                  EbmReceipt[]
+  incidents                 IncidentLog[]
+  fleets                    Fleet[]
+  fleetWallets              FleetWallet[]
+  settlements               SplitSettlement[]
+  statusEvents              ChargerStatusEvent[]
+
+  @@index([status])
+}
+
+model User {
+  id            String   @id @default(cuid())
+  tenantId      String?
+  tenant        Tenant?  @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  email         String   @unique
+  name          String
+  role          UserRole
+  passwordHash  String
+  isActive      Boolean  @default(true)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  managedSites  Site[]   @relation("SiteManagers")
+  managedFleets Fleet[]  @relation("FleetManagers")
+
+  @@index([tenantId, role])
+}
+
+model Site {
+  id                       String           @id @default(cuid())
+  tenantId                 String
+  tenant                   Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name                     String
+  address                  String
+  district                 String?
+  city                     String
+  province                 String?
+  countryCode              String           @default("RW")
+  latitude                 Decimal?         @db.Decimal(9, 6)
+  longitude                Decimal?         @db.Decimal(9, 6)
+  ruraLicenseNumber        String?
+  maxGridCapacityKw        Decimal          @db.Decimal(10, 3)
+  electricityCostPerKwhRwf Int              @default(0)
+  nonChargerLoadKw         Decimal          @default(0) @db.Decimal(10, 3)
+  peakGridCapacityKw       Decimal?         @db.Decimal(10, 3)
+  hostShareBps             Int              @default(0)
+  publicAccess             Boolean          @default(true)
+  peakHoursStart           String? // local time, e.g. 18:00; site policy
+  peakHoursEnd             String?
+  createdAt                DateTime         @default(now())
+  updatedAt                DateTime         @updatedAt
+  chargers                 Charger[]
+  sessions                 Session[]
+  paymentIntents           ChargingIntent[]
+  managers                 User[]           @relation("SiteManagers")
+
+  @@unique([tenantId, name])
+  @@index([tenantId, city])
+}
+
+model Charger {
+  id                String               @id @default(cuid())
+  tenantId          String
+  tenant            Tenant               @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  siteId            String
+  site              Site                 @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  chargePointId     String               @unique
+  vendor            String
+  model             String
+  firmwareVersion   String?
+  ocppVersion       String               @default("1.6J")
+  ocppPasswordHash  String?
+  status            ChargerStatus        @default(UNKNOWN)
+  lastHeartbeat     DateTime?
+  uptimePercentage  Decimal              @default(100) @db.Decimal(5, 2)
+  availabilitySince DateTime             @default(now())
+  isPublic          Boolean              @default(true)
+  createdAt         DateTime             @default(now())
+  updatedAt         DateTime             @updatedAt
+  connectors        Connector[]
+  sessions          Session[]
+  paymentIntents    ChargingIntent[]
+  incidents         IncidentLog[]
+  statusEvents      ChargerStatusEvent[]
+
+  @@index([tenantId, siteId, status])
+  @@index([lastHeartbeat])
+}
+
+model Connector {
+  id              String           @id @default(cuid())
+  tenantId        String
+  tenant          Tenant           @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chargerId       String
+  charger         Charger          @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+  connectorId     Int // OCPP connector id; 0 means charge-point level
+  type            ConnectorType
+  maxKw           Decimal          @db.Decimal(8, 3)
+  phaseCount      Int              @default(3)
+  voltageV        Int              @default(400)
+  tariffPerKwhRwf Int
+  status          ChargerStatus    @default(UNKNOWN)
+  errorCode       String?
+  updatedAt       DateTime         @updatedAt
+  sessions        Session[]
+  paymentIntents  ChargingIntent[]
+
+  @@unique([chargerId, connectorId])
+  @@index([tenantId, status])
+}
+
+model Fleet {
+  id          String        @id @default(cuid())
+  tenantId    String
+  tenant      Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  name        String
+  externalRef String?
+  createdAt   DateTime      @default(now())
+  wallets     FleetWallet[]
+  sessions    Session[]
+  managers    User[]        @relation("FleetManagers")
+
+  @@unique([tenantId, name])
+}
+
+model FleetWallet {
+  id           String                   @id @default(cuid())
+  tenantId     String
+  tenant       Tenant                   @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  fleetId      String
+  fleet        Fleet                    @relation(fields: [fleetId], references: [id], onDelete: Cascade)
+  riderPhone   String
+  riderPinHash String // hash only; never persist a rider PIN in plain text
+  balanceRwf   Int                      @default(0)
+  isActive     Boolean                  @default(true)
+  createdAt    DateTime                 @default(now())
+  updatedAt    DateTime                 @updatedAt
+  transactions FleetWalletTransaction[]
+  sessions     Session[]
+
+  @@unique([fleetId, riderPhone])
+  @@index([tenantId, riderPhone])
+}
+
+model FleetWalletTransaction {
+  id            String             @id @default(cuid())
+  fleetWalletId String
+  fleetWallet   FleetWallet        @relation(fields: [fleetWalletId], references: [id], onDelete: Cascade)
+  type          FleetWalletTxnType
+  amountRwf     Int
+  reference     String             @unique
+  description   String?
+  createdAt     DateTime           @default(now())
+
+  @@index([fleetWalletId, createdAt])
+}
+
+model ChargingIntent {
+  id                 String          @id @default(cuid())
+  tenantId           String
+  tenant             Tenant          @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  siteId             String
+  site               Site            @relation(fields: [siteId], references: [id], onDelete: Cascade)
+  chargerId          String
+  charger            Charger         @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+  connectorId        String
+  connector          Connector       @relation(fields: [connectorId], references: [id], onDelete: Cascade)
+  driverPhone        String
+  amountRequestedRwf Int
+  estimatedKwh       Decimal         @db.Decimal(10, 4)
+  status             IntentStatus    @default(CREATED)
+  provider           PaymentProvider
+  providerReference  String?         @unique
+  ocppIdTagHash      String?         @unique
+  idempotencyKey     String          @unique
+  expiresAt          DateTime
+  paidAt             DateTime?
+  createdAt          DateTime        @default(now())
+  updatedAt          DateTime        @updatedAt
+  payment            Payment?
+  session            Session?
+
+  @@index([tenantId, status, createdAt])
+  @@index([chargerId, status])
+}
+
+model Session {
+  id                String            @id @default(cuid())
+  tenantId          String
+  tenant            Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  siteId            String
+  site              Site              @relation(fields: [siteId], references: [id], onDelete: Restrict)
+  chargerId         String
+  charger           Charger           @relation(fields: [chargerId], references: [id], onDelete: Restrict)
+  connectorId       String
+  connector         Connector         @relation(fields: [connectorId], references: [id], onDelete: Restrict)
+  intentId          String?           @unique
+  intent            ChargingIntent?   @relation(fields: [intentId], references: [id], onDelete: SetNull)
+  fleetId           String?
+  fleet             Fleet?            @relation(fields: [fleetId], references: [id], onDelete: SetNull)
+  fleetWalletId     String?
+  fleetWallet       FleetWallet?      @relation(fields: [fleetWalletId], references: [id], onDelete: SetNull)
+  ocppTransactionId Int?
+  driverPhone       String
+  meterStartWh      BigInt?
+  meterStopWh       BigInt?
+  kwhDelivered      Decimal           @default(0) @db.Decimal(12, 4)
+  amountPaidRwf     Int               @default(0)
+  amountRefundedRwf Int               @default(0)
+  amountDueRwf      Int               @default(0)
+  status            SessionStatus     @default(STARTING)
+  startedAt         DateTime?
+  stoppedAt         DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  payments          Payment[]
+  meterSamples      MeterSample[]
+  receipt           EbmReceipt?
+  settlements       SplitSettlement[]
+
+  @@unique([chargerId, ocppTransactionId])
+  @@index([tenantId, status, createdAt])
+  @@index([siteId, startedAt])
+}
+
+model MeterSample {
+  id        String   @id @default(cuid())
+  sessionId String
+  session   Session  @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  sampledAt DateTime @default(now())
+  energyWh  BigInt?
+  powerKw   Decimal? @db.Decimal(10, 4)
+  voltageV  Decimal? @db.Decimal(8, 2)
+  currentA  Decimal? @db.Decimal(8, 2)
+
+  @@index([sessionId, sampledAt])
+}
+
+model Payment {
+  id                String            @id @default(cuid())
+  tenantId          String
+  tenant            Tenant            @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  intentId          String?           @unique
+  intent            ChargingIntent?   @relation(fields: [intentId], references: [id], onDelete: SetNull)
+  sessionId         String?
+  session           Session?          @relation(fields: [sessionId], references: [id], onDelete: SetNull)
+  provider          PaymentProvider
+  providerReference String            @unique
+  phone             String
+  amountRwf         Int
+  refundedRwf       Int               @default(0)
+  status            PaymentStatus     @default(PENDING)
+  paidAt            DateTime?
+  createdAt         DateTime          @default(now())
+  updatedAt         DateTime          @updatedAt
+  settlements       SplitSettlement[]
+
+  @@index([tenantId, status, createdAt])
+}
+
+model SplitSettlement {
+  id             String    @id @default(cuid())
+  tenantId       String
+  tenant         Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessionId      String
+  session        Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  paymentId      String?
+  payment        Payment?  @relation(fields: [paymentId], references: [id], onDelete: SetNull)
+  leg            SplitLeg
+  amountRwf      Int
+  beneficiaryRef String?
+  settledAt      DateTime?
+  createdAt      DateTime  @default(now())
+
+  @@index([tenantId, leg, settledAt])
+  @@index([sessionId])
+}
+
+model EbmReceipt {
+  id            String    @id @default(cuid())
+  tenantId      String
+  tenant        Tenant    @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  sessionId     String    @unique
+  session       Session   @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+  receiptNumber String    @unique
+  mrcCode       String?
+  qrPayload     String?
+  status        String    @default("PENDING") // PENDING, ISSUED, FAILED; provider response is recorded separately
+  providerRef   String?
+  issuedAt      DateTime?
+  createdAt     DateTime  @default(now())
+
+  @@index([tenantId, issuedAt])
+}
+
+model IncidentLog {
+  id                 String         @id @default(cuid())
+  tenantId           String
+  tenant             Tenant         @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chargerId          String
+  charger            Charger        @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+  faultCode          String
+  description        String?
+  detectedAt         DateTime       @default(now())
+  reportedToRuraAt   DateTime?
+  resolvedAt         DateTime?
+  status             IncidentStatus @default(OPEN)
+  notificationStatus String         @default("PENDING")
+  ruraReference      String?
+
+  @@index([tenantId, status, detectedAt])
+  @@index([chargerId, detectedAt])
+}
+
+model ChargerStatusEvent {
+  id         String        @id @default(cuid())
+  tenantId   String
+  tenant     Tenant        @relation(fields: [tenantId], references: [id], onDelete: Cascade)
+  chargerId  String
+  charger    Charger       @relation(fields: [chargerId], references: [id], onDelete: Cascade)
+  status     ChargerStatus
+  source     String // OCPP_STATUS, HEARTBEAT_TIMEOUT, BOOT_NOTIFICATION, ADMIN
+  occurredAt DateTime      @default(now())
+
+  @@index([chargerId, occurredAt])
+  @@index([tenantId, occurredAt])
+}
+
+model OcppCommand {
+  id            String    @id @default(cuid())
+  chargePointId String
+  action        String
+  payload       Json
+  status        String    @default("PENDING")
+  result        Json?
+  createdAt     DateTime  @default(now())
+  completedAt   DateTime?
+
+  @@index([chargePointId, status, createdAt])
+}
