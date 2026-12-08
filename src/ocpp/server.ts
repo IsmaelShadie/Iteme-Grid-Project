@@ -313,7 +313,19 @@ async function monitor() {
 }
 
 export async function createOcppServer() {
-  const server = createServer();
+  const server = createServer((req, res) => {
+  if (req.url === "/" || req.url === "/healthz") {
+    res.writeHead(200, {
+      "content-type": "application/json",
+      "cache-control": "no-store",
+    });
+    res.end(JSON.stringify({ ok: true, service: "Iteme Grid OCPP" }));
+    return;
+  }
+
+  res.writeHead(404);
+  res.end("Not found");
+});
   const wss = new WebSocketServer({ noServer: true, handleProtocols: (protocols) => protocols.has("ocpp1.6") ? "ocpp1.6" : false });
   server.on("upgrade", async (req, socket, head) => {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
